@@ -1,0 +1,134 @@
+name: Prepare Release
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [main]
+    types: [labeled, unlabeled, reopened]
+
+permissions:
+  contents: read
+
+concurrency: prepare-release
+
+jobs:
+  prepare:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.head_ref == 'release/next')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+    outputs:
+      sha: ${{ steps.candidate.outputs.sha }}
+      type: ${{ steps.candidate.outputs.type }}
+      number: ${{ steps.candidate.outputs.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: develop
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          if [[ "$(git rev-parse HEAD^{tree})" == "$(git rev-parse origin/main^{tree})" ]]; then
+            echo 'No changes to release.'
+            exit 0
+          fi
+          branch=release/next
+          number=$(gh pr list --base main --head "$branch" --json number --jq '.[0].number // empty')
+          old=$(git rev-parse --verify --quiet "refs/remotes/origin/$branch" || true)
+          type=""
+          if [[ -n "$number" ]]; then
+            test -n "$old"
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$old" -f context=release/version -f state=pending -f description='Checking release labels' --silent
+            type=$(gh pr view "$number" --json labels --jq '[.labels[].name | select(test("^release:(patch|minor|major)$"))] | if length == 1 then .[0][8:] else empty end')
+          fi
+          git merge-base --is-ancestor origin/main HEAD || { echo 'Sync main into develop first.'; exit 1; }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if [[ -n "$old" ]] && ! git merge-base --is-ancestor "$old" HEAD; then
+            # 未选版本时, 发布分支直接指向上次推送的开发提交.
+            if [[ "$old" != "$BEFORE" ]]; then
+              node .github/prepare-release.cjs check-candidate "$old" origin/main
+            fi
+          fi
+          title='请选择一个版本标签'
+          notes="$RUNNER_TEMP/notes.md"
+          version=$(node .github/prepare-release.cjs prepare "$type" origin/main "$notes")
+          if [[ -n "$version" ]]; then
+            title="发布 v$version"
+          fi
+          git add CHANGELOG.md package.json package-lock.json
+          candidate=$(git rev-parse HEAD)
+          if ! git diff --cached --quiet; then
+            if [[ -n "$old" && "$(git rev-parse "$old^1")" == "$candidate" ]] &&
+               git diff --cached --quiet "$old" --; then
+              candidate=$old
+            else
+              git commit -m "chore(release): $title"
+              candidate=$(git rev-parse HEAD)
+            fi
+          fi
+          if [[ "$candidate" != "$old" ]]; then
+            git push --force-with-lease="refs/heads/$branch:$old" origin "$candidate:refs/heads/$branch"
+          fi
+          if [[ -z "$number" ]]; then
+            url=$(gh pr create --base main --head "$branch" --title "chore(release): $title" --body-file "$notes")
+            number=${url##*/}
+          else
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" -f title="chore(release): $title" -F body=@"$notes" --silent
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          echo "type=$type" >> "$GITHUB_OUTPUT"
+          echo "sha=$candidate" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: prepare
+    if: needs.prepare.outputs.sha != ''
+    uses: ./.github/workflows/ci.yml
+    with:
+      windows: ${{ needs.prepare.outputs.type != '' }}
+      revision: ${{ needs.prepare.outputs.sha }}
+
+  gate:
+    needs: [prepare, verify]
+    if: always() && needs.prepare.result == 'success' && needs.prepare.outputs.sha != ''
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+      pull-requests: read
+      contents: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          TYPE: ${{ needs.prepare.outputs.type }}
+          NUMBER: ${{ needs.prepare.outputs.number }}
+          CHECKS: ${{ needs.verify.result }}
+        shell: bash
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          pr=$(gh api "$repo/pulls/$NUMBER")
+          state=failure
+          reason='Select exactly one label: release:patch, release:minor or release:major'
+          if [[ -n "$TYPE" ]]; then
+            reason='Candidate changed or platform checks failed'
+            if [[ "$CHECKS" == success ]] && jq -e --arg sha "$SHA" --arg label "release:$TYPE" '
+              .state == "open" and .head.sha == $sha and
+              ([.labels[].name | select(test("^release:(patch|minor|major)$"))] == [$label])' <<< "$pr"; then
+              state=success
+              reason="Version: $TYPE. Ubuntu and Windows passed."
+            fi
+          fi
+          gh api "$repo/statuses/$SHA" -f context=release/version -f state="$state" -f description="$reason" --silent

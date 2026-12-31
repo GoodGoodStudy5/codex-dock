@@ -1,4 +1,22 @@
 {
+  "Could not verify or release the conversation lock. Close the conversation in the other program, then retry.": "无法核实或解除会话占用。请在其他程序中关闭该会话后重试。",
+  "This program may still be working. Stopping its process interrupts all listed conversations.": "该程序可能仍在执行任务。结束进程会中断以下所有会话。",
+  "This conversation is in use. Stop Codex process {0}?": "此会话已被占用。是否结束 Codex 进程 {0}？",
+  "Stop process and reload": "结束进程并重新加载",
+  "Action required": "待操作",
+  "Running": "运行中",
+  "Turn ended": "本轮已结束",
+  "Error": "异常",
+  "Could not activate the new editor group.": "无法激活新建的编辑器组。",
+  "Sort by": "排序",
+  "Last updated": "最近更新",
+  "Last opened": "最近打开",
+  "Title": "标题",
+  "Pinned": "已置顶",
+  "Automation": "自动化会话",
+  "Conversation": "普通会话",
+  "Current conversation": "当前会话",
+  "Open tab": "已打开",
   "Scope: All sessions": "范围：全部会话",
   "Scope: Current workspace": "范围：当前工作区",
   "Click to switch": "点击切换",
@@ -14,7 +32,7 @@
   "Open Session": "打开会话",
   "Unable to load sessions": "无法加载会话",
   "Check the OpenAI Codex connection": "请检查 OpenAI Codex 连接",
-  "Search Codex Ext": "搜索 Codex Ext",
+  "Search Codex Dock": "搜索 Codex Dock",
   "Unknown": "未知",
   "{0}% remaining": "剩余 {0}%",
   "Codex account allowance": "Codex 账户额度",
@@ -55,10 +73,8 @@
   "Codex app server is unavailable.": "Codex 应用服务不可用。",
   "Codex request timed out: {0}": "Codex 请求超时：{0}",
   "Codex app server exited unexpectedly.": "Codex 应用服务意外退出。",
-  "Codex Ext is running on the remote host. Install Codex Ext locally, then reload this window.": "Codex Ext 正运行在远端主机。请在本机安装 Codex Ext，然后重载此窗口。",
-  "Unable to find a local Codex executable. Install OpenAI Codex or ChatGPT locally.": "找不到本机 Codex 可执行程序。请在本机安装 OpenAI Codex 或 ChatGPT。",
-  "Local usage helper is unavailable. Update Codex Ext and install its Local Bridge: {0}": "本机用量桥接扩展不可用。请更新 Codex Ext 并安装它的 Local Bridge：{0}",
-  "The local usage bridge returned no data.": "本机用量桥接扩展未返回数据。",
+  "Codex Dock is running on the remote host. Install Codex Dock locally, then reload this window.": "Codex Dock 正运行在远端主机。请在本机安装 Codex Dock，然后重载此窗口。",
+  "Unable to find Codex on the workspace host. Install OpenAI Codex there.": "未在工作区主机上找到 Codex。请在该主机上安装 OpenAI Codex。",
   "Select an open Codex conversation tab to reload it.": "请选择一个已打开的 Codex 会话标签页后再重新加载。",
   "Codex request failed.": "Codex 请求失败。",
   "Restore Archived Session": "恢复已归档会话",
@@ -78,6 +94,6 @@
   "Choose a Codex session": "选择 Codex 会话",
   "Choose a session group": "选择会话分组",
   "OpenAI Codex (openai.chatgpt) is required.": "需要安装 OpenAI Codex (openai.chatgpt)。",
-  "Codex Ext: {0}": "Codex Ext：{0}"
-  ,"Status": "状态", "All": "全部", "Active": "活动", "Recently used": "最近使用", "Pin session": "置顶会话", "Unpin session": "取消置顶", "Local host": "本机", "Remote host: {0}": "远程主机：{0}"
+  "Codex Dock: {0}": "Codex Dock：{0}"
+  ,"Status": "状态", "All": "全部", "Unarchived": "未归档", "Recently used": "最近使用", "Pin session": "置顶会话", "Unpin session": "取消置顶", "Local host": "本机", "Remote host: {0}": "远程主机：{0}"
 }

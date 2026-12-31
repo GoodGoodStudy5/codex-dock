@@ -1,4 +1,12 @@
 node_modules/
 out/
+.output/
 *.vsix
 .vscode-test/
+
+
+###  ai
+.design
+.scratch/
+CLAUDE.local.md
+AGENTS.override.md

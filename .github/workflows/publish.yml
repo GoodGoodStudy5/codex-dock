@@ -1,39 +1,112 @@
-name: Publish VS Code extension
+name: Release Codex Dock
 
 on:
   push:
-    tags:
-      - "v*"
-  workflow_dispatch:
+    branches: [main]
 
 permissions:
   contents: read
-  id-token: write
+
+concurrency: publish-main
 
 jobs:
-  publish:
-    name: Publish to Visual Studio Marketplace
+  verify:
+    uses: ./.github/workflows/ci.yml
+    with:
+      windows: true
+      revision: ${{ github.sha }}
+
+  release:
+    needs: verify
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
     steps:
-      - name: Check out release source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          type=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
+            jq -er '.[] | select(.merged_at and .base.ref == "main" and .head.ref == "release/next" and .head.repo.full_name == env.GITHUB_REPOSITORY and .merge_commit_sha == env.GITHUB_SHA)
+            | [.labels[].name | select(test("^release:(patch|minor|major)$"))]
+            | select(length == 1) | .[0][8:]')
+          version=$(node .github/prepare-release.cjs verify "$type" HEAD^1)
+          TAG="v$version"
+          awk '/^## / {if (++n > 1) exit; next} n' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          test -s "$RUNNER_TEMP/notes.md"
+          if git rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null; then
+            test "$(git rev-list -1 "$TAG")" = "$GITHUB_SHA"
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+  publish:
+    needs: release
+    if: needs.release.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      TAG: ${{ needs.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.release.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+      - run: npm ci
+      - name: Attach the VSIX or reuse the existing asset on retry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          test "$TAG" = "v$version"
+          name=$(node -p "require('./package.json').name")
+          file="$name-$version.vsix"
+          package=".output/releases/$file"
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if grep -Fxq "$file" <<< "$assets"; then
+            gh release download "$TAG" --pattern "$file" --dir .output/releases
+            python3 test/check-package.py
+          else
+            npm run package
+            python3 test/check-package.py
+            gh release upload "$TAG" "$package"
+          fi
+          echo "VSIX=$package" >> "$GITHUB_ENV"
+      - name: Publish the same VSIX to Visual Studio Marketplace
+        run: npx --no-install vsce publish --oidc --skip-duplicate --packagePath "$VSIX"
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run regression tests
-        run: npm test
-
-      - name: Build and publish local usage bridge
-        working-directory: local-bridge
-        run: ../node_modules/.bin/vsce publish --oidc --skip-duplicate
-
-      - name: Build and publish Codex Ext
-        run: npx @vscode/vsce publish --oidc --skip-duplicate
+  sync:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: develop
+          fetch-depth: 0
+      - run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --no-edit "$GITHUB_SHA"
+          git push origin HEAD:develop
+          # Only remove the exact candidate included in this release, even on a retry.
+          if git show-ref --verify --quiet refs/remotes/origin/release/next; then
+            candidate=$(git rev-parse "$GITHUB_SHA^2")
+            git push --force-with-lease="refs/heads/release/next:$candidate" origin :refs/heads/release/next
+          fi
