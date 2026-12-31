@@ -1,7 +1,11 @@
 /** A Codex session discovered from local Codex state. */
 export interface CodexSession {
+  /** Codex thread identifier. */
   readonly sessionId: string;
+  /** Display title from the session index. */
   readonly title: string;
+  /** Latest turn state observed on the workspace host. */
+  readonly turnStatus?: TurnStatus;
   /** Local last-activity timestamp when Codex exposes it. */
   readonly updatedAt?: number;
   /** True when Codex stores the session under its local archived_sessions directory. */
@@ -16,7 +20,11 @@ export interface CodexSession {
   readonly source?: 'user' | 'automation';
 }
 
-export type SessionStatusFilter = 'all' | 'active' | 'recent' | 'archived';
+export type SessionSort = 'updated' | 'opened' | 'title';
+
+export type TurnStatus = 'waiting' | 'running' | 'ended' | 'error' | 'unknown';
+
+export type SessionStatusFilter = 'all' | 'active' | 'recent' | 'archived' | TurnStatus;
 
 /** A single account-allowance window reported by the official Codex app-server. */
 export interface CodexUsageWindow {

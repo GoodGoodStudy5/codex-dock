@@ -1,18 +1,18 @@
 {
-  "name": "codex-ext",
+  "name": "codex-dock",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.6.21",
-  "publisher": "wzrzt",
+  "version": "0.7.0",
+  "publisher": "goodgoodstudy5",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/wzrzt/codex-ext.git"
+    "url": "https://github.com/GoodGoodStudy5/codex-dock.git"
   },
   "bugs": {
-    "url": "https://github.com/wzrzt/codex-ext/issues"
+    "url": "https://github.com/GoodGoodStudy5/codex-dock/issues"
   },
-  "homepage": "https://github.com/wzrzt/codex-ext#readme",
+  "homepage": "https://github.com/GoodGoodStudy5/codex-dock#readme",
   "engines": {
     "vscode": "^1.96.2"
   },
@@ -25,46 +25,43 @@
     "workspace",
     "sessions"
   ],
-  "main": "./out/extension.js",
+  "main": "./.output/dist/extension.js",
   "extensionKind": [
     "workspace"
   ],
-  "extensionPack": [
-    "wzrzt.codex-ext-local-bridge"
-  ],
   "activationEvents": [
     "onStartupFinished",
-    "onView:codexWorkspaceSessions.controls",
-    "onCommand:codexWorkspaceSessions.focus",
-    "onCommand:codexWorkspaceSessions.toggleSessionScope",
-    "onCommand:codexWorkspaceSessions.searchSessions",
-    "onCommand:codexWorkspaceSessions.clearSearch",
-    "onCommand:codexWorkspaceSessions.refreshSessions",
-    "onCommand:codexWorkspaceSessions.reloadCurrentTab",
-    "onCommand:codexWorkspaceSessions.newSession",
-    "onCommand:codexWorkspaceSessions.openSession",
-    "onCommand:codexWorkspaceSessions.renameSession",
-    "onCommand:codexWorkspaceSessions.archiveSession",
-    "onCommand:codexWorkspaceSessions.restoreArchivedSession",
-    "onCommand:codexWorkspaceSessions.createGroup",
-    "onCommand:codexWorkspaceSessions.moveToGroup",
-    "onCommand:codexWorkspaceSessions.renameGroup",
-    "onCommand:codexWorkspaceSessions.deleteGroup"
+    "onView:codexSessionManager.controls",
+    "onCommand:codexSessionManager.focus",
+    "onCommand:codexSessionManager.toggleSessionScope",
+    "onCommand:codexSessionManager.searchSessions",
+    "onCommand:codexSessionManager.clearSearch",
+    "onCommand:codexSessionManager.refreshSessions",
+    "onCommand:codexSessionManager.reloadCurrentTab",
+    "onCommand:codexSessionManager.newSession",
+    "onCommand:codexSessionManager.openSession",
+    "onCommand:codexSessionManager.renameSession",
+    "onCommand:codexSessionManager.archiveSession",
+    "onCommand:codexSessionManager.restoreArchivedSession",
+    "onCommand:codexSessionManager.createGroup",
+    "onCommand:codexSessionManager.moveToGroup",
+    "onCommand:codexSessionManager.renameGroup",
+    "onCommand:codexSessionManager.deleteGroup"
   ],
   "contributes": {
     "viewsContainers": {
       "activitybar": [
         {
-          "id": "codexWorkspaceSessionsActivity",
+          "id": "codexSessionManagerActivity",
           "title": "%activitybar.title%",
           "icon": "media/codex-blossom.svg"
         }
       ]
     },
     "views": {
-      "codexWorkspaceSessionsActivity": [
+      "codexSessionManagerActivity": [
         {
-          "id": "codexWorkspaceSessions.controls",
+          "id": "codexSessionManager.controls",
           "name": "%controls.view.title%",
           "type": "webview"
         }
@@ -72,102 +69,105 @@
     },
     "commands": [
       {
-        "command": "codexWorkspaceSessions.focus",
+        "command": "codexSessionManager.focus",
         "title": "%command.focus%",
         "category": "%command.category%",
         "icon": "$(layout-sidebar-left)"
       },
       {
-        "command": "codexWorkspaceSessions.toggleSessionScope",
+        "command": "codexSessionManager.toggleSessionScope",
         "title": "%command.toggleScope%",
         "category": "%command.category%",
         "icon": "$(filter)"
       },
       {
-        "command": "codexWorkspaceSessions.showAllSessions",
+        "command": "codexSessionManager.showAllSessions",
         "title": "%command.showAll%",
         "category": "%command.category%",
         "icon": "$(list-unordered)"
       },
       {
-        "command": "codexWorkspaceSessions.showWorkspaceSessions",
+        "command": "codexSessionManager.showWorkspaceSessions",
         "title": "%command.showWorkspace%",
         "category": "%command.category%",
         "icon": "$(folder)"
       },
       {
-        "command": "codexWorkspaceSessions.searchSessions",
+        "command": "codexSessionManager.searchSessions",
         "title": "%command.search%",
         "category": "%command.category%",
         "icon": "$(search)"
       },
       {
-        "command": "codexWorkspaceSessions.clearSearch",
+        "command": "codexSessionManager.clearSearch",
         "title": "%command.clearSearch%",
         "category": "%command.category%",
         "icon": "$(clear-all)"
       },
       {
-        "command": "codexWorkspaceSessions.refreshSessions",
+        "command": "codexSessionManager.refreshSessions",
         "title": "%command.refresh%",
         "category": "%command.category%",
         "icon": "$(refresh)"
       },
       {
-        "command": "codexWorkspaceSessions.reloadCurrentTab",
+        "command": "codexSessionManager.reloadCurrentTab",
         "title": "%command.reloadCurrentTab%",
         "category": "%command.category%",
         "icon": "$(refresh)"
       },
       {
-        "command": "codexWorkspaceSessions.newSession",
+        "command": "codexSessionManager.newSession",
         "title": "%command.newSession%",
         "category": "%command.category%",
-        "icon": "$(add)"
+        "icon": {
+          "light": "media/codex-blossom-light.svg",
+          "dark": "media/codex-blossom.svg"
+        }
       },
       {
-        "command": "codexWorkspaceSessions.openSession",
+        "command": "codexSessionManager.openSession",
         "title": "%command.open%",
         "category": "%command.category%"
       },
       {
-        "command": "codexWorkspaceSessions.renameSession",
+        "command": "codexSessionManager.renameSession",
         "title": "%command.rename%",
         "category": "%command.category%",
         "icon": "$(edit)"
       },
       {
-        "command": "codexWorkspaceSessions.archiveSession",
+        "command": "codexSessionManager.archiveSession",
         "title": "%command.archive%",
         "category": "%command.category%",
         "icon": "$(archive)"
       },
       {
-        "command": "codexWorkspaceSessions.restoreArchivedSession",
+        "command": "codexSessionManager.restoreArchivedSession",
         "title": "%command.restore%",
         "category": "%command.category%",
         "icon": "$(unarchive)"
       },
       {
-        "command": "codexWorkspaceSessions.createGroup",
+        "command": "codexSessionManager.createGroup",
         "title": "%command.createGroup%",
         "category": "%command.category%",
         "icon": "$(new-folder)"
       },
       {
-        "command": "codexWorkspaceSessions.moveToGroup",
+        "command": "codexSessionManager.moveToGroup",
         "title": "%command.moveToGroup%",
         "category": "%command.category%",
         "icon": "$(file-symlink-directory)"
       },
       {
-        "command": "codexWorkspaceSessions.renameGroup",
+        "command": "codexSessionManager.renameGroup",
         "title": "%command.renameGroup%",
         "category": "%command.category%",
         "icon": "$(edit)"
       },
       {
-        "command": "codexWorkspaceSessions.deleteGroup",
+        "command": "codexSessionManager.deleteGroup",
         "title": "%command.deleteGroup%",
         "category": "%command.category%",
         "icon": "$(trash)"
@@ -176,41 +176,48 @@
     "menus": {
       "view/title": [
         {
-          "command": "codexWorkspaceSessions.refreshSessions",
-          "when": "view == codexWorkspaceSessions.controls",
+          "command": "codexSessionManager.refreshSessions",
+          "when": "view == codexSessionManager.controls",
           "group": "navigation@4"
         }
       ],
       "commandPalette": [
         {
-          "command": "codexWorkspaceSessions.reloadCurrentTab",
+          "command": "codexSessionManager.reloadCurrentTab",
           "when": "resourceScheme == openai-codex"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "codexSessionManager.newSession",
+          "group": "navigation"
         }
       ],
       "editor/title/context": [
         {
-          "command": "codexWorkspaceSessions.reloadCurrentTab",
+          "command": "codexSessionManager.reloadCurrentTab",
           "when": "resourceScheme == openai-codex",
-          "group": "1_codex-ext"
+          "group": "1_codex-dock"
         }
       ]
     },
     "configuration": {
       "title": "%configuration.title%",
       "properties": {
-        "codexWorkspaceSessions.showAllSessions": {
-          "type": "boolean",
-          "default": false,
-          "scope": "window",
-          "description": "%configuration.showAll.description%"
-        },
-        "codexWorkspaceSessions.codexHome": {
+        "codexSessionManager.codexHome": {
           "type": "string",
           "default": "",
           "scope": "window",
           "description": "%configuration.codexHome.description%"
         },
-        "codexWorkspaceSessions.resumeRecovery": {
+        "codexSessionManager.autoArchiveDays": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 7,
+          "scope": "window",
+          "description": "%configuration.autoArchiveDays.description%"
+        },
+        "codexSessionManager.resumeRecovery": {
           "type": "string",
           "enum": [
             "manual",
@@ -228,8 +235,8 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "vscode:prepublish": "npm run compile",
-    "package": "vsce package --no-dependencies",
-    "test": "npm run compile && tsc --noEmit -p local-bridge && node --test test/regression.test.cjs"
+    "package": "node -e \"require('node:fs').mkdirSync('.output/releases', { recursive: true })\" && vsce package --no-dependencies --out .output/releases/",
+    "test": "npm run compile && node --test test/*.test.cjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

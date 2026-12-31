@@ -1,7 +1,15 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
-import { CodexSession, CodexUsage, CodexUsageWindow, SessionStatusFilter } from './types';
+import { CodexSession, CodexUsage, CodexUsageWindow, SessionSort, SessionStatusFilter, TurnStatus } from './types';
 import { WorkspaceBindingStore } from './workspaceBindingStore';
+
+const turnLabels: Record<TurnStatus, string> = {
+  waiting: vscode.l10n.t('Action required'),
+  running: vscode.l10n.t('Running'),
+  ended: vscode.l10n.t('Turn ended'),
+  error: vscode.l10n.t('Error'),
+  unknown: vscode.l10n.t('Unknown')
+};
 
 export type SessionManagerAction =
   | { readonly command: 'newSession' | 'createGroup' | 'refresh' }
@@ -9,6 +17,7 @@ export type SessionManagerAction =
   | { readonly command: 'scope'; readonly showAll: boolean }
   | { readonly command: 'search'; readonly query: string }
   | { readonly command: 'open' | 'rename' | 'archive' | 'restore' | 'moveToGroup' | 'togglePin'; readonly sessionId: string }
+  | { readonly command: 'sort'; readonly sort: SessionSort }
   | { readonly command: 'status'; readonly status: SessionStatusFilter }
   | { readonly command: 'drop'; readonly sessionId: string; readonly target: 'active' | 'archived'; readonly groupName?: string }
   | { readonly command: 'renameGroup' | 'deleteGroup'; readonly groupName: string };
@@ -36,6 +45,7 @@ export class SessionControlsWebviewProvider implements vscode.WebviewViewProvide
     private readonly workspaceState: vscode.Memento
   ) {
     this.showAll = initialShowAll;
+    this.sort = workspaceState.get<SessionSort>('sessionControls.sort', 'updated');
     this.status = workspaceState.get<SessionStatusFilter>(SessionControlsWebviewProvider.statusKey, 'all');
     this.expanded = { ...workspaceState.get<Record<string, boolean>>('sessionControls.groups', {}) };
     const collapsed = workspaceState.get<Partial<Record<'account' | 'manager', boolean>>>('sessionControls.collapsedSections', {});
@@ -46,6 +56,8 @@ export class SessionControlsWebviewProvider implements vscode.WebviewViewProvide
   private readonly visibility = new vscode.EventEmitter<void>();
   public readonly onVisible = this.visibility.event;
   private active?: string;
+  private opened: readonly string[] = [];
+  private sort: SessionSort;
   private readonly expanded: Record<string, boolean>;
   public get visible(): boolean { return !!this.view?.visible; }
 
@@ -92,7 +104,17 @@ export class SessionControlsWebviewProvider implements vscode.WebviewViewProvide
     if (this.visible) { void this.view?.webview.postMessage(message); }
   }
 
-  public setActive(id?: string): void {
+  public async setSort(sort: SessionSort): Promise<void> {
+    this.sort = sort;
+    this.render();
+    await this.workspaceState.update('sessionControls.sort', sort);
+  }
+
+  public setActive(id: string | undefined, opened: readonly string[]): void {
+    if (this.opened.length !== opened.length || opened.some((key, i) => key !== this.opened[i])) {
+      this.opened = opened;
+      this.send({ opened });
+    }
     if (id !== this.active) { this.active = id; this.send({ active: id ?? null }); }
   }
 
@@ -148,17 +170,17 @@ export class SessionControlsWebviewProvider implements vscode.WebviewViewProvide
       if (this.status === 'archived') { return Boolean(row.archived); }
       if (this.status === 'active') { return !row.archived; }
       if (this.status === 'recent') { return this.bindings.isRecent(row.sessionId); }
-      return true;
+      return this.status === 'all' || this.status === (row.turnStatus ?? 'unknown');
     });
-    for (const row of this.bindings.sortSessions(scoped)) {
+    for (const row of this.bindings.sortSessions(scoped, this.sort)) {
       const name = this.bindings.getGroup(row.sessionId);
       const key = row.archived ? 'archived' : name ? 'group:' + name : 'ungrouped';
       groups.get(key)?.push(row);
     }
     const list = this.error
       ? `<p class="empty">${escapeHtml(vscode.l10n.t('Unable to load sessions'))}<br><small>${escapeHtml(this.error.message)}</small></p>`
-      : [...groups].map(([key, rows]) => renderGroup(key, rows, this.expanded[key], this.bindings)).join('');
-    this.send({ list, showAll: this.showAll, status: this.status });
+      : [...groups].map(([key, rows]) => renderGroup(key, rows, this.expanded[key], this.bindings, this.sort)).join('');
+    this.send({ list, showAll: this.showAll, status: this.status, sort: this.sort, opened: this.opened });
   }
 
   private setSectionCollapsed(section: 'account' | 'manager', collapsed: boolean): void {
@@ -211,6 +233,13 @@ function renderManager(accountCollapsed: boolean, managerCollapsed: boolean, sho
   .svg-icon { width:16px; height:16px; flex:none; stroke:currentColor; fill:none; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; } .group { border:0; margin:0; border-radius:4px; } .group.drag-over { outline:1px dashed var(--vscode-focusBorder); background:var(--vscode-list-dropBackground); } .group>summary { display:flex; align-items:center; min-height:30px; cursor:pointer; list-style:none; } .group>summary::-webkit-details-marker { display:none; } .chevron { width:18px; color:var(--vscode-descriptionForeground); transition:transform .12s; } .chevron .svg-icon { width:14px; height:14px; } details:not([open]) .chevron { transform:rotate(-90deg); } .group-label { flex:1; display:flex; align-items:center; gap:6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .count { margin-left:6px; color:var(--vscode-descriptionForeground); } .group-actions { display:flex; margin-left:4px; }
   .sessions { margin-left:18px; } .session { display:flex; align-items:center; gap:7px; min-height:29px; padding:0 3px; border-radius:3px; cursor:pointer; } .session:hover { background:var(--vscode-list-hoverBackground); } .session-icon { color:var(--vscode-descriptionForeground); display:flex; } .session-title { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .session-actions { display:none; gap:1px; } .session:hover .session-actions,.session:focus-within .session-actions { display:flex; } .icon { display:flex; align-items:center; border:0; border-radius:3px; padding:3px; color:var(--vscode-descriptionForeground); background:transparent; cursor:pointer; } .empty { color:var(--vscode-descriptionForeground); margin:16px 6px; } small { font-size:12px; }
   [hidden] { display:none!important; }
+  .session-icon { position:relative; }
+  .turn { font-size:11px; color:var(--vscode-descriptionForeground); white-space:nowrap; }
+  .turn.waiting { color:var(--vscode-editorWarning-foreground); font-weight:600; }
+  .turn.running { color:var(--vscode-charts-blue); }
+  .turn.error { color:var(--vscode-errorForeground); }
+  .session.opened .session-icon::after,.session.current .session-icon::after { content:''; position:absolute; bottom:-2px; right:-3px; width:7px; height:7px; border-radius:50%; background:var(--vscode-charts-blue); border:1px solid var(--vscode-sideBar-background); }
+  .session.current .session-icon::after { background:var(--vscode-charts-green); }
   .session.current { background:var(--vscode-list-inactiveSelectionBackground); color:var(--vscode-list-inactiveSelectionForeground); }
   .session.current:focus { background:var(--vscode-list-activeSelectionBackground); color:var(--vscode-list-activeSelectionForeground); }
   .section-toggle { flex:1; }
@@ -222,13 +251,15 @@ function renderManager(accountCollapsed: boolean, managerCollapsed: boolean, sho
   </style></head><body>
   <section class="account-panel section${accountCollapsed ? ' is-collapsed' : ''}"><div class="section-heading"><button class="section-toggle" type="button" data-section-toggle="account" aria-expanded="${String(!accountCollapsed)}"><span class="section-chevron" aria-hidden="true">⌄</span>${escapeHtml(vscode.l10n.t('ACCOUNT & USAGE'))}</button><button class="heading-action" data-command="refresh" title="${escapeHtml(vscode.l10n.t('Refresh'))}" aria-label="${escapeHtml(vscode.l10n.t('Refresh'))}">↻</button></div><div class="section-content account-content"></div></section><section class="manager-panel section${managerCollapsed ? ' is-collapsed' : ''}"><div class="section-heading manager-heading"><button class="section-toggle" type="button" data-section-toggle="manager" aria-expanded="${String(!managerCollapsed)}"><span class="section-chevron" aria-hidden="true">⌄</span>${escapeHtml(vscode.l10n.t('SESSION MANAGER'))}</button></div><div class="section-content manager-content"><div class="top-actions"><button class="top-action" data-command="newSession">＋ ${escapeHtml(vscode.l10n.t('New session'))}</button><button class="top-action" data-command="createGroup">＋ ${escapeHtml(vscode.l10n.t('New group'))}</button></div>
   <div class="host-label">${escapeHtml(vscode.env.remoteName ? vscode.l10n.t('Remote host: {0}', vscode.env.remoteName) : vscode.l10n.t('Local host'))}</div><div class="tabs" role="tablist" aria-label="${escapeHtml(vscode.l10n.t('Session scope'))}"><button class="tab ${showAll ? '' : 'active'}" role="tab" aria-selected="${String(!showAll)}" data-scope="workspace">${escapeHtml(vscode.l10n.t('Workspace'))}</button><button class="tab ${showAll ? 'active' : ''}" role="tab" aria-selected="${String(showAll)}" data-scope="all">${escapeHtml(vscode.l10n.t('All sessions'))}</button></div>
-  <div class="search${query ? ' has-query' : ''}"><span class="search-symbol" aria-hidden="true">⌕</span><input id="search" type="search" value="${escapeHtml(query)}" placeholder="${escapeHtml(vscode.l10n.t('Search sessions'))}" aria-label="${escapeHtml(vscode.l10n.t('Search sessions'))}"><button class="clear" type="button" aria-label="${escapeHtml(vscode.l10n.t('Clear search'))}">×</button></div><div class="status-filter"><label for="status">${escapeHtml(vscode.l10n.t('Status'))}</label><select id="status" aria-label="${escapeHtml(vscode.l10n.t('Status'))}"><option value="all">${escapeHtml(vscode.l10n.t('All'))}</option><option value="active">${escapeHtml(vscode.l10n.t('Active'))}</option><option value="recent">${escapeHtml(vscode.l10n.t('Recently used'))}</option><option value="archived">${escapeHtml(vscode.l10n.t('Archived'))}</option></select></div>
+  <div class="search${query ? ' has-query' : ''}"><span class="search-symbol" aria-hidden="true">⌕</span><input id="search" type="search" value="${escapeHtml(query)}" placeholder="${escapeHtml(vscode.l10n.t('Search sessions'))}" aria-label="${escapeHtml(vscode.l10n.t('Search sessions'))}"><button class="clear" type="button" aria-label="${escapeHtml(vscode.l10n.t('Clear search'))}">×</button></div><div class="status-filter"><label for="status">${escapeHtml(vscode.l10n.t('Status'))}</label><select id="status" aria-label="${escapeHtml(vscode.l10n.t('Status'))}"><option value="all">${escapeHtml(vscode.l10n.t('All'))}</option><option value="active">${escapeHtml(vscode.l10n.t('Unarchived'))}</option><option value="recent">${escapeHtml(vscode.l10n.t('Recently used'))}</option><option value="archived">${escapeHtml(vscode.l10n.t('Archived'))}</option>${Object.entries(turnLabels).map(([key, label]) => `<option value="${key}">${escapeHtml(label)}</option>`).join('')}</select></div>
+  <div class="status-filter"><label for="sort">${escapeHtml(vscode.l10n.t('Sort by'))}</label><select id="sort"><option value="updated">${escapeHtml(vscode.l10n.t('Last updated'))}</option><option value="opened">${escapeHtml(vscode.l10n.t('Last opened'))}</option><option value="title">${escapeHtml(vscode.l10n.t('Title'))}</option></select></div>
   <main></main></div></section><script nonce="${nonce}">
   const api = acquireVsCodeApi();
   const send = message => api.postMessage(message);
   const main = document.querySelector('main');
   const search = document.querySelector('#search');
   let activeId;
+  let opened = new Set();
   function filter() {
     const q = search.value.trim().toLocaleLowerCase();
     search.closest('.search').classList.toggle('has-query', !!search.value);
@@ -247,6 +278,13 @@ function renderManager(accountCollapsed: boolean, managerCollapsed: boolean, sho
     main.querySelectorAll('.session').forEach(row => {
       const selected = row.dataset.openSession === activeId;
       row.classList.toggle('current', selected);
+      const open = opened.has(row.dataset.openSession);
+      row.classList.toggle('opened', open);
+      const status = selected ? row.dataset.currentLabel : open ? row.dataset.openLabel : '';
+      const date = value => value ? new Date(Number(value)).toLocaleString() : '—';
+      row.title = [row.dataset.tooltip, status,
+        row.dataset.updatedLabel + ' ' + date(row.dataset.updated),
+        row.dataset.openedLabel + ' ' + date(row.dataset.opened)].filter(Boolean).join('\\n');
       row.setAttribute('aria-current', String(selected));
       if (selected && reveal && !search.matches(':focus') && !row.hidden) row.scrollIntoView({block:'nearest'});
     });
@@ -269,6 +307,11 @@ function renderManager(accountCollapsed: boolean, managerCollapsed: boolean, sho
       button.setAttribute('aria-expanded', String(!collapsed));
     });
     if ('account' in data) document.querySelector('.account-content').innerHTML = data.account;
+    if ('sort' in data) document.querySelector('#sort').value = data.sort;
+    if ('opened' in data) {
+      opened = new Set(data.opened);
+      if (!('list' in data)) highlight(false);
+    }
     if ('list' in data) {
       const scroll = window.scrollY;
       const focusId = document.activeElement.closest('.session')?.dataset.openSession;
@@ -298,6 +341,7 @@ function renderManager(accountCollapsed: boolean, managerCollapsed: boolean, sho
     search.focus();
   }
   search.addEventListener('keydown', e => { if (e.key === 'Escape') clearSearch(); });
+  document.querySelector('#sort')?.addEventListener('change', e => send({command:'sort', sort:e.target.value}));
   document.querySelector('#status')?.addEventListener('change', e => send({command:'status', status:e.target.value}));
   document.querySelector('.clear').addEventListener('click', clearSearch);
   document.addEventListener('click', e => {
@@ -337,7 +381,7 @@ function renderManager(accountCollapsed: boolean, managerCollapsed: boolean, sho
       rows[rows.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
     }
   });
-  const dragType = 'application/x-codex-ext-session';
+  const dragType = 'application/x-codex-dock-session';
   main.addEventListener('dragstart', e => {
     const row = e.target.closest('.session');
     if (row) { e.dataTransfer.setData(dragType,row.dataset.openSession); e.dataTransfer.effectAllowed='move'; }
@@ -357,36 +401,46 @@ function renderManager(accountCollapsed: boolean, managerCollapsed: boolean, sho
   </script></body></html>`;
 }
 
-function renderGroup(key: string, sessions: readonly CodexSession[], expanded: boolean | undefined, bindings: WorkspaceBindingStore): string {
+function renderGroup(key: string, sessions: readonly CodexSession[], expanded: boolean | undefined, bindings: WorkspaceBindingStore, sort: SessionSort): string {
   const archived = key === 'archived';
   const groupName = key.startsWith('group:') ? key.slice(6) : undefined;
   const label = archived ? vscode.l10n.t('Archived') : groupName ?? vscode.l10n.t('Ungrouped');
   const groupActions = !archived && groupName ? `<span class="group-actions"><button class="icon" data-group-command="renameGroup" data-group-name="${escapeHtml(groupName)}" title="${escapeHtml(vscode.l10n.t('Rename group'))}" aria-label="${escapeHtml(vscode.l10n.t('Rename group'))}">${icon('edit')}</button><button class="icon" data-group-command="deleteGroup" data-group-name="${escapeHtml(groupName)}" title="${escapeHtml(vscode.l10n.t('Remove group'))}" aria-label="${escapeHtml(vscode.l10n.t('Remove group'))}">${icon('delete')}</button></span>` : '';
-  const rows = sessions.map(session => renderSession(session, bindings)).join('');
+  const rows = sessions.map(session => renderSession(session, bindings, sort)).join('');
   const open = expanded ?? (!archived && sessions.length > 0);
   const drop = archived ? ' data-drop-target="archived"' : ` data-drop-target="active"${groupName ? ` data-group-name="${escapeHtml(groupName)}"` : ''}`;
   const dropTitle = archived ? vscode.l10n.t('Drop a session here to archive it') : vscode.l10n.t('Drop a session here to move it');
   return `<details class="group" data-key="${escapeHtml(key)}" data-expanded="${open}"${drop}${open ? ' open' : ''}><summary title="${escapeHtml(dropTitle)}"><span class="chevron">${icon('chevron')}</span><span class="group-label">${icon(archived ? 'archive' : 'folder')}${escapeHtml(label)}</span><span class="count">${sessions.length}</span>${groupActions}</summary>${rows ? `<div class="sessions">${rows}</div>` : ''}</details>`;
 }
 
-function renderSession(session: CodexSession, bindings: WorkspaceBindingStore): string {
+function renderSession(session: CodexSession, bindings: WorkspaceBindingStore, sort: SessionSort): string {
   const archived = Boolean(session.archived);
   const pinned = bindings.isPinned(session.sessionId);
-  const actions = archived ? `<button class="icon" data-session-command="restore" data-session-id="${escapeHtml(session.sessionId)}" title="${escapeHtml(vscode.l10n.t('Restore Archived Session'))}" aria-label="${escapeHtml(vscode.l10n.t('Restore Archived Session'))}">${icon('restore')}</button>` : `<button class="icon" data-session-command="togglePin" data-session-id="${escapeHtml(session.sessionId)}" title="${escapeHtml(vscode.l10n.t(pinned ? 'Unpin session' : 'Pin session'))}" aria-label="${escapeHtml(vscode.l10n.t(pinned ? 'Unpin session' : 'Pin session'))}">${icon('pin')}</button><button class="icon" data-session-command="rename" data-session-id="${escapeHtml(session.sessionId)}" title="${escapeHtml(vscode.l10n.t('Rename session'))}" aria-label="${escapeHtml(vscode.l10n.t('Rename session'))}">${icon('edit')}</button><button class="icon" data-session-command="moveToGroup" data-session-id="${escapeHtml(session.sessionId)}" title="${escapeHtml(vscode.l10n.t('Move to group'))}" aria-label="${escapeHtml(vscode.l10n.t('Move to group'))}">${icon('move')}</button><button class="icon" data-session-command="archive" data-session-id="${escapeHtml(session.sessionId)}" title="${escapeHtml(vscode.l10n.t('Archive session'))}" aria-label="${escapeHtml(vscode.l10n.t('Archive session'))}">${icon('archive')}</button>`;
-  const tooltip = archived ? vscode.l10n.t('Restore Archived Session') : vscode.l10n.t('Open Session');
-  return `<div class="session" role="button" tabindex="0" draggable="true" data-open-session="${escapeHtml(session.sessionId)}" data-archived="${String(archived)}" title="${escapeHtml(tooltip)}"><span class="session-icon">${icon(archived ? 'archive' : 'chat')}</span><span class="session-title">${escapeHtml(session.title || vscode.l10n.t('Untitled session'))}</span>${session.updatedAt ? `<time data-time="${session.updatedAt}"></time>` : ''}<span class="session-actions">${actions}</span></div>`;
+  const actions = archived ? `<button class="icon" data-session-command="restore" data-session-id="${escapeHtml(session.sessionId)}" title="${escapeHtml(vscode.l10n.t('Restore Archived Session'))}" aria-label="${escapeHtml(vscode.l10n.t('Restore Archived Session'))}">${icon('restore')}</button>` : `<button class="icon" data-session-command="togglePin" data-session-id="${escapeHtml(session.sessionId)}" title="${escapeHtml(vscode.l10n.t(pinned ? 'Unpin session' : 'Pin session'))}" aria-label="${escapeHtml(vscode.l10n.t(pinned ? 'Unpin session' : 'Pin session'))}">${icon('pin', pinned)}</button><button class="icon" data-session-command="rename" data-session-id="${escapeHtml(session.sessionId)}" title="${escapeHtml(vscode.l10n.t('Rename session'))}" aria-label="${escapeHtml(vscode.l10n.t('Rename session'))}">${icon('edit')}</button><button class="icon" data-session-command="moveToGroup" data-session-id="${escapeHtml(session.sessionId)}" title="${escapeHtml(vscode.l10n.t('Move to group'))}" aria-label="${escapeHtml(vscode.l10n.t('Move to group'))}">${icon('move')}</button><button class="icon" data-session-command="archive" data-session-id="${escapeHtml(session.sessionId)}" title="${escapeHtml(vscode.l10n.t('Archive session'))}" aria-label="${escapeHtml(vscode.l10n.t('Archive session'))}">${icon('archive')}</button>`;
+  const opened = bindings.getLastOpened(session.sessionId);
+  const time = sort === 'opened' ? opened : session.updatedAt;
+  const automation = session.source === 'automation';
+  const turn = session.turnStatus ?? 'unknown';
+  const turnLabel = turn === 'ended' || turn === 'unknown' ? '' : `<span class="turn ${turn}">${escapeHtml(turnLabels[turn])}</span>`;
+  const tooltip = [session.title, turnLabels[turn], pinned && vscode.l10n.t('Pinned'),
+    automation ? vscode.l10n.t('Automation') : vscode.l10n.t('Conversation'),
+    archived && vscode.l10n.t('Archived')].filter(Boolean).join('\n');
+  const icons = [pinned && icon('pin', true), automation && icon('robot'), archived && icon('archive'),
+    !automation && !archived && !pinned && icon('chat')].filter(Boolean).join('');
+  return `<div class="session" role="button" tabindex="0" draggable="true" data-open-session="${escapeHtml(session.sessionId)}" data-archived="${String(archived)}" data-tooltip="${escapeHtml(tooltip)}" data-updated="${session.updatedAt || ''}" data-opened="${opened || ''}" data-current-label="${escapeHtml(vscode.l10n.t('Current conversation'))}" data-open-label="${escapeHtml(vscode.l10n.t('Open tab'))}" data-updated-label="${escapeHtml(vscode.l10n.t('Last updated'))}" data-opened-label="${escapeHtml(vscode.l10n.t('Last opened'))}"><span class="session-icon">${icons}</span><span class="session-title">${escapeHtml(session.title || vscode.l10n.t('Untitled session'))}</span>${turnLabel}${time ? `<time data-time="${time}"></time>` : ''}<span class="session-actions">${actions}</span></div>`;
 }
 
 function isAction(value: unknown): value is SessionManagerAction {
   if (typeof value !== 'object' || value === null || !('command' in value)) { return false; }
-  const message = value as { command?: unknown; showAll?: unknown; query?: unknown; status?: unknown; sessionId?: unknown; groupName?: unknown; target?: unknown; section?: unknown; collapsed?: unknown };
+  const message = value as { command?: unknown; showAll?: unknown; query?: unknown; status?: unknown; sort?: unknown; sessionId?: unknown; groupName?: unknown; target?: unknown; section?: unknown; collapsed?: unknown };
   if (message.command === 'newSession' || message.command === 'createGroup' || message.command === 'refresh') { return true; }
   if (message.command === 'toggleSection') {
     return (message.section === 'account' || message.section === 'manager') && typeof message.collapsed === 'boolean';
   }
   if (message.command === 'scope') { return typeof message.showAll === 'boolean'; }
   if (message.command === 'search') { return typeof message.query === 'string'; }
-  if (message.command === 'status') { return message.status === 'all' || message.status === 'active' || message.status === 'recent' || message.status === 'archived'; }
+  if (message.command === 'sort') { return message.sort === 'updated' || message.sort === 'opened' || message.sort === 'title'; }
+  if (message.command === 'status') { return message.status === 'all' || message.status === 'active' || message.status === 'recent' || message.status === 'archived' || (typeof message.status === 'string' && Object.hasOwn(turnLabels, message.status)); }
   if (message.command === 'open' || message.command === 'rename' || message.command === 'archive' || message.command === 'restore' || message.command === 'moveToGroup' || message.command === 'togglePin') { return typeof message.sessionId === 'string'; }
   if (message.command === 'drop') { return typeof message.sessionId === 'string' && (message.target === 'active' || message.target === 'archived') && (message.groupName === undefined || typeof message.groupName === 'string'); }
   return (message.command === 'renameGroup' || message.command === 'deleteGroup') && typeof message.groupName === 'string';
@@ -397,9 +451,10 @@ function escapeHtml(value: string): string {
 }
 
 /** Minimal codicon-like SVGs; Webviews cannot render VS Code ThemeIcon glyphs. */
-function icon(kind: 'archive' | 'chat' | 'chevron' | 'delete' | 'edit' | 'folder' | 'move' | 'restore' | 'pin'): string {
+function icon(kind: 'robot' | 'archive' | 'chat' | 'chevron' | 'delete' | 'edit' | 'folder' | 'move' | 'restore' | 'pin', filled = false): string {
   const paths: Record<typeof kind, string> = {
     archive: '<path d="M3 5h10v8H3z"/><path d="M2 3h12v2H2zM6 8h4"/>',
+    robot: '<rect x="2" y="5" width="12" height="9" rx="2"/><path d="M8 2v3M6 9v1m4-1v1"/>',
     chat: '<path d="M3 3h10v8H7l-3 3v-3H3z"/><path d="M6 6h4M6 8h3"/>',
     chevron: '<path d="m3 5 4 4 4-4"/>',
     delete: '<path d="M4 5h8M6 5V3h4v2M5 5l.5 8h5l.5-8M7 7v4M9 7v4"/>',
@@ -407,7 +462,7 @@ function icon(kind: 'archive' | 'chat' | 'chevron' | 'delete' | 'edit' | 'folder
     folder: '<path d="M2 4h4l1.3 1.5H14v7.5H2z"/>',
     move: '<path d="M2 4h5l1 1.5h4v6.5H2z"/><path d="M7 9h6M11 6l3 3-3 3"/>',
     restore: '<path d="M4 6V3L1.5 5.5 4 8V6a5 5 0 1 1-1 3"/>',
-    pin: '<path d="m5 2 6 6-2 1v3l-1 1-1-1V9L5 8z"/>'
+    pin: `<g transform="rotate(45 8 8)"><path fill="${filled ? 'currentColor' : 'none'}" d="M5 1h6v1.5l-1 1V7l2 2v1H4V9l2-2V3.5l-1-1Z"/><path d="M8 10v5"/></g>`
   };
   return `<svg class="svg-icon" viewBox="0 0 16 16" aria-hidden="true">${paths[kind]}</svg>`;
 }

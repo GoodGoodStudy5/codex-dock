@@ -1,15 +1,16 @@
 import * as vscode from 'vscode';
+import { createAutomaticArchive } from './automaticArchive';
 import { CodexSessionClient } from './codexCompanionClient';
 import { SessionManagerAction, SessionControlsWebviewProvider } from './sessionControlsWebviewProvider';
 import { WorkspaceBindingStore } from './workspaceBindingStore';
 
-const CONFIGURATION_SECTION = 'codexWorkspaceSessions';
-const SHOW_ALL_SETTING = 'showAllSessions';
+const CONFIGURATION_SECTION = 'codexSessionManager';
+const SHOW_ALL_KEY = 'sessionControls.showAllSessions';
 
 export function activate(context: vscode.ExtensionContext): void {
   const bindings = new WorkspaceBindingStore(context.workspaceState);
-  const sessions = new CodexSessionClient();
-  const getShowAll = (): boolean => vscode.workspace.getConfiguration(CONFIGURATION_SECTION).get<boolean>(SHOW_ALL_SETTING, false);
+  const sessions = new CodexSessionClient(context.workspaceState);
+  const getShowAll = (): boolean => context.workspaceState.get<boolean>(SHOW_ALL_KEY, false);
   const manager = new SessionControlsWebviewProvider(getShowAll(), bindings, context.workspaceState);
 
   // Schedule session and account updates independently. A forced refresh
@@ -21,7 +22,12 @@ export function activate(context: vscode.ExtensionContext): void {
     const ticket = ++sequence;
     try {
       const rows = await sessions.listSessions(force);
-      if (ticket === sequence) { manager.setSessions(rows); }
+      if (ticket === sequence) {
+        // 首次发送后标签地址可能已更新, 但窗口没有发出标签切换事件.
+        sessions.syncConversationTabs();
+        manager.setActive(sessions.activeId(), sessions.openIds());
+        manager.setSessions(rows);
+      }
     } catch (error) {
       if (ticket === sequence) { manager.setError(error); }
     }
@@ -34,6 +40,11 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     return usageRequest;
   };
+  const automaticArchive = createAutomaticArchive(
+    sessions, bindings, context.workspaceState,
+    () => vscode.workspace.getConfiguration(CONFIGURATION_SECTION).get<number>('autoArchiveDays', 7),
+    refreshSessions, error => manager.setError(error)
+  );
   const refresh = () => {
     void refreshUsage();
     return refreshSessions();
@@ -43,12 +54,17 @@ export function activate(context: vscode.ExtensionContext): void {
     void refreshSessions(false);
     if (Date.now() - lastUsage >= 300000) { void refreshUsage(); }
   };
-  const syncTab = () => manager.setActive(sessions.activeId());
-  const timer = setInterval(syncVisible, 15000);
+  const syncTab = (opened?: readonly vscode.Tab[]) => {
+    sessions.syncWindowTabs(opened);
+    manager.setActive(sessions.activeId(), sessions.openIds());
+  };
+  const timer = setInterval(() => {
+    void automaticArchive.check();
+    syncVisible();
+  }, 15000);
 
   const setShowAll = async (showAll: boolean): Promise<void> => {
-    const target = vscode.workspace.workspaceFile || vscode.workspace.workspaceFolders ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
-    await vscode.workspace.getConfiguration(CONFIGURATION_SECTION).update(SHOW_ALL_SETTING, showAll, target);
+    await context.workspaceState.update(SHOW_ALL_KEY, showAll);
     manager.setShowAll(showAll);
   };
 
@@ -70,11 +86,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
   const archiveSession = async (sessionId: string): Promise<void> => {
     const session = sessionFor(sessionId);
-    if (session) { await sessions.archiveSession(session); await refreshSessions(); }
-  };
-  const restoreSession = async (sessionId: string): Promise<void> => {
-    const session = sessionFor(sessionId);
-    if (session?.archived) { await sessions.restoreArchivedSession(session); await refreshSessions(); }
+    if (session) { await sessions.archiveSession(session, 'manual'); await refreshSessions(); }
   };
   const moveToGroup = async (sessionId: string): Promise<void> => {
     const session = sessionFor(sessionId);
@@ -108,10 +120,10 @@ export function activate(context: vscode.ExtensionContext): void {
     const session = sessionFor(sessionId);
     if (!session) { return; }
     if (target === 'archived') {
-      if (!session.archived) { await sessions.archiveSession(session); await refreshSessions(); }
+      if (!session.archived) { await sessions.archiveSession(session, 'manual'); await refreshSessions(); }
       return;
     }
-    if (session.archived) { await sessions.restoreArchivedSession(session); }
+    if (session.archived) { await automaticArchive.restore(session); }
     await bindings.assignGroup(sessionId, groupName);
     await refreshSessions();
   };
@@ -119,6 +131,7 @@ export function activate(context: vscode.ExtensionContext): void {
     switch (action.command) {
       case 'scope': return setShowAll(action.showAll);
       case 'search': manager.setQuery(action.query, true); return;
+      case 'sort': return manager.setSort(action.sort);
       case 'status': manager.setStatus(action.status); return;
       case 'newSession': await sessions.createSession(); return;
       case 'refresh': return refresh();
@@ -126,7 +139,7 @@ export function activate(context: vscode.ExtensionContext): void {
       case 'open': return openSession(action.sessionId);
       case 'rename': return renameSession(action.sessionId);
       case 'archive': return archiveSession(action.sessionId);
-      case 'restore': return restoreSession(action.sessionId);
+      case 'restore': return dropSession(action.sessionId, 'active', bindings.getGroup(action.sessionId));
       case 'moveToGroup': return moveToGroup(action.sessionId);
       case 'togglePin': await bindings.togglePinned(action.sessionId); manager.refresh(); return;
       case 'drop': return dropSession(action.sessionId, action.target, action.groupName);
@@ -143,7 +156,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const runAction = (action: SessionManagerAction): void => {
     void handleAction(action).catch((error: unknown) => {
       const detail = error instanceof Error ? error.message : String(error);
-      void vscode.window.showErrorMessage(vscode.l10n.t('Codex Ext: {0}', detail));
+      void vscode.window.showErrorMessage(vscode.l10n.t('Codex Dock: {0}', detail));
     });
   };
 
@@ -168,45 +181,47 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     { dispose: () => clearInterval(timer) },
     manager.onVisible(syncVisible),
-    vscode.window.tabGroups.onDidChangeTabs(syncTab),
-    vscode.window.tabGroups.onDidChangeTabGroups(syncTab),
+    vscode.window.tabGroups.onDidChangeTabs(event => syncTab(event.opened)),
+    vscode.window.tabGroups.onDidChangeTabGroups(() => syncTab()),
     vscode.window.onDidChangeWindowState(e => { if (e.focused) { syncVisible(); } }),
-    vscode.commands.registerCommand('codexWorkspaceSessions.openSession', sessionCommand('open')),
-    vscode.commands.registerCommand('codexWorkspaceSessions.renameSession', sessionCommand('rename')),
-    vscode.commands.registerCommand('codexWorkspaceSessions.archiveSession', sessionCommand('archive')),
-    vscode.commands.registerCommand('codexWorkspaceSessions.restoreArchivedSession', sessionCommand('restore')),
-    vscode.commands.registerCommand('codexWorkspaceSessions.moveToGroup', sessionCommand('moveToGroup')),
-    vscode.commands.registerCommand('codexWorkspaceSessions.createGroup', createGroup),
-    vscode.commands.registerCommand('codexWorkspaceSessions.renameGroup', groupCommand('renameGroup')),
-    vscode.commands.registerCommand('codexWorkspaceSessions.deleteGroup', groupCommand('deleteGroup')),
-    vscode.window.registerWebviewViewProvider('codexWorkspaceSessions.controls', manager),
+    vscode.commands.registerCommand('codexSessionManager.openSession', sessionCommand('open')),
+    vscode.commands.registerCommand('codexSessionManager.renameSession', sessionCommand('rename')),
+    vscode.commands.registerCommand('codexSessionManager.archiveSession', sessionCommand('archive')),
+    vscode.commands.registerCommand('codexSessionManager.restoreArchivedSession', sessionCommand('restore')),
+    vscode.commands.registerCommand('codexSessionManager.moveToGroup', sessionCommand('moveToGroup')),
+    vscode.commands.registerCommand('codexSessionManager.createGroup', createGroup),
+    vscode.commands.registerCommand('codexSessionManager.renameGroup', groupCommand('renameGroup')),
+    vscode.commands.registerCommand('codexSessionManager.deleteGroup', groupCommand('deleteGroup')),
+    vscode.window.registerWebviewViewProvider('codexSessionManager.controls', manager),
     manager.onDidRequestAction(runAction),
-    vscode.commands.registerCommand('codexWorkspaceSessions.focus', () => vscode.commands.executeCommand('codexWorkspaceSessions.controls.focus')),
-    vscode.commands.registerCommand('codexWorkspaceSessions.toggleSessionScope', () => setShowAll(!getShowAll())),
-    vscode.commands.registerCommand('codexWorkspaceSessions.showAllSessions', () => setShowAll(true)),
-    vscode.commands.registerCommand('codexWorkspaceSessions.showWorkspaceSessions', () => setShowAll(false)),
-    vscode.commands.registerCommand('codexWorkspaceSessions.refreshSessions', refresh),
-    vscode.commands.registerCommand('codexWorkspaceSessions.reloadCurrentTab', (resource?: unknown) => sessions.reloadSessionTab(resource)),
-    vscode.commands.registerCommand('codexWorkspaceSessions.newSession', async () => {
+    vscode.commands.registerCommand('codexSessionManager.focus', () => vscode.commands.executeCommand('codexSessionManager.controls.focus')),
+    vscode.commands.registerCommand('codexSessionManager.toggleSessionScope', () => setShowAll(!getShowAll())),
+    vscode.commands.registerCommand('codexSessionManager.showAllSessions', () => setShowAll(true)),
+    vscode.commands.registerCommand('codexSessionManager.showWorkspaceSessions', () => setShowAll(false)),
+    vscode.commands.registerCommand('codexSessionManager.refreshSessions', refresh),
+    vscode.commands.registerCommand('codexSessionManager.reloadCurrentTab', (resource?: unknown) => sessions.reloadSessionTab(resource)),
+    vscode.commands.registerCommand('codexSessionManager.newSession', async () => {
       try {
         await sessions.createSession();
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
-        void vscode.window.showErrorMessage(vscode.l10n.t('Codex Ext: {0}', detail));
+        void vscode.window.showErrorMessage(vscode.l10n.t('Codex Dock: {0}', detail));
       }
     }),
-    vscode.commands.registerCommand('codexWorkspaceSessions.searchSessions', async () => {
-      const value = await vscode.window.showInputBox({ title: vscode.l10n.t('Search Codex Ext'), prompt: vscode.l10n.t('Filter session titles. Leave empty to clear the filter.'), value: manager.getQuery() });
+    vscode.commands.registerCommand('codexSessionManager.searchSessions', async () => {
+      const value = await vscode.window.showInputBox({ title: vscode.l10n.t('Search Codex Dock'), prompt: vscode.l10n.t('Filter session titles. Leave empty to clear the filter.'), value: manager.getQuery() });
       if (value !== undefined) { manager.setQuery(value); }
     }),
-    vscode.commands.registerCommand('codexWorkspaceSessions.clearSearch', () => manager.setQuery('')),
+    vscode.commands.registerCommand('codexSessionManager.clearSearch', () => manager.setQuery('')),
     vscode.workspace.onDidChangeConfiguration(async (event) => {
-      if (event.affectsConfiguration(`${CONFIGURATION_SECTION}.${SHOW_ALL_SETTING}`)) { manager.setShowAll(getShowAll()); }
+      if (event.affectsConfiguration(`${CONFIGURATION_SECTION}.autoArchiveDays`) ||
+          event.affectsConfiguration(`${CONFIGURATION_SECTION}.codexHome`)) { automaticArchive.resetSchedule(); }
       if (event.affectsConfiguration(`${CONFIGURATION_SECTION}.codexHome`)) { await refreshSessions(); }
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => manager.refresh())
   );
   context.subscriptions.push(new ResumeRecoveryMonitor(sessions));
+  context.subscriptions.push(sessions.startRestoring());
   syncTab();
 }
 
@@ -244,7 +259,7 @@ class ResumeRecoveryMonitor implements vscode.Disposable {
     try {
       await this.sessions.recoverConversationTabsAfterSleep();
     } catch (error) {
-      void vscode.window.showErrorMessage(vscode.l10n.t('Codex Ext: {0}', String(error)));
+      void vscode.window.showErrorMessage(vscode.l10n.t('Codex Dock: {0}', String(error)));
     } finally {
       this.recovering = false;
     }

@@ -6,6 +6,7 @@ import { delimiter, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { createZstdDecompress } from 'node:zlib';
 import { CodexSession } from './types';
+import { readTurnStatus, TurnProgress } from './turnStatus';
 
 const run = promisify(execFile);
 const idPattern = /(?:^|-)([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\.jsonl(?:\.zst)?$/i;
@@ -24,10 +25,13 @@ async function findSqlite(): Promise<string | undefined> {
   return undefined;
 }
 
+function fileStamp(s: import('node:fs').Stats): string {
+  return [s.ino, s.size, s.mtimeMs, s.ctimeMs].join(':');
+}
+
 async function stamp(file: string): Promise<string> {
   try {
-    const s = await stat(file);
-    return [s.ino, s.size, s.mtimeMs, s.ctimeMs].join(':');
+    return fileStamp(await stat(file));
   } catch { return ''; }
 }
 
@@ -65,11 +69,74 @@ interface Metadata {
   source?: 'user' | 'automation';
 }
 
+interface TurnSnapshot {
+  readonly file: string;
+  readonly stamp: string;
+  readonly inode: number;
+  readonly progress: TurnProgress;
+}
+
+interface ArchiveSnapshot {
+  /** 列表读取时的会话属性. */
+  readonly row: CodexSession;
+  /** 轮次记录的文件版本. */
+  readonly turn: TurnSnapshot;
+}
+
+async function readIndex(file: string): Promise<Map<string, IndexedSession>> {
+  const latest = new Map<string, IndexedSession>();
+  const contents = await readFile(file, 'utf8');
+  for (const line of contents.split(/\r?\n/)) {
+    const item = parseIndexLine(line);
+    if (item && item.updatedAt >= (latest.get(item.sessionId)?.updatedAt ?? -Infinity)) {
+      latest.set(item.sessionId, item);
+    }
+  }
+  return latest;
+}
+
 export class SessionReader {
   private sqlite?: Promise<string | undefined>;
   private readonly pending = new Map<string, Promise<readonly CodexSession[]>>();
-  private cache?: { home: string; stamp: string; rows: readonly CodexSession[]; until: number };
+  private cache?: {
+    home: string;
+    stamp: string;
+    rows: readonly CodexSession[];
+    until: number;
+    snapshots: Map<string, ArchiveSnapshot>;
+    database?: string;
+    indexStamp: string;
+    index: Map<string, IndexedSession>;
+  };
+  private readonly turns = new Map<string, TurnSnapshot>();
   private readonly metadata = new Map<string, { stamp: string; value: Metadata }>();
+
+  public async isUnchanged(row: CodexSession, home: string): Promise<boolean> {
+    const cache = this.cache;
+    const snapshot = cache?.snapshots.get(row.sessionId);
+    if (!cache || cache.home !== home || !snapshot || snapshot.row.updatedAt !== row.updatedAt
+      || snapshot.row.turnStatus !== row.turnStatus || snapshot.row.archived !== row.archived
+      || JSON.stringify(snapshot.row.workspacePaths) !== JSON.stringify(row.workspacePaths)) { return false; }
+
+    if (cache.database) {
+      const exe = await this.sqlite;
+      if (!exe) { return false; }
+      const current = await this.database(exe, [cache.database], cache.index, row.sessionId);
+      const fresh = current?.rows[0];
+      if (!fresh || fresh.archived || fresh.updatedAt !== row.updatedAt
+        || fresh.workspacePaths?.[0] !== row.workspacePaths?.[0]) { return false; }
+    } else {
+      const file = join(home, 'session_index.jsonl');
+      const key = await stamp(file);
+      if (!key) { return false; }
+      if (key !== cache.indexStamp) {
+        cache.index = await readIndex(file);
+        cache.indexStamp = key;
+      }
+      if (cache.index.get(row.sessionId)?.updatedAt !== row.updatedAt) { return false; }
+    }
+    return await stamp(snapshot.turn.file) === snapshot.turn.stamp && this.cache === cache;
+  }
 
   public list(home: string, force = false): Promise<readonly CodexSession[]> {
     const running = this.pending.get(home);
@@ -92,40 +159,66 @@ export class SessionReader {
     if (!force && this.cache?.home === home && this.cache.stamp === key && this.cache.until > Date.now()) {
       return this.cache.rows;
     }
-    const latest = new Map<string, IndexedSession>();
+    let latest = new Map<string, IndexedSession>();
     let failure: unknown;
     try {
-      const contents = await readFile(index, 'utf8');
-      for (const line of contents.split(/\r?\n/)) {
-        const item = parseIndexLine(line);
-        if (item && item.updatedAt >= (latest.get(item.sessionId)?.updatedAt ?? -Infinity)) {
-          latest.set(item.sessionId, item);
-        }
-      }
+      latest = await readIndex(index);
     } catch (error) { failure = error; }
     const exe = await (this.sqlite ??= findSqlite());
-    const db = exe && await this.database(exe, paths.filter((_, i) => stamps[i]), latest);
-    const rows = db || await this.fallback(home, latest);
+    const database = exe ? await this.database(exe, paths.filter((_, i) => stamps[i]), latest) : undefined;
+    const db = database?.rows;
+    const files = await this.rollouts(home, latest, db);
+    const rows = db || await this.fallback(files, latest);
     if (!db && !rows.length && failure) {
       throw new Error(vscode.l10n.t('Unable to read Codex session index at {0}: {1}', index, String(failure)));
     }
-    this.cache = { home, stamp: key, rows, until: Date.now() + (db ? 120000 : 60000) };
+    for (const id of this.turns.keys()) {
+      if (!files.has(id)) { this.turns.delete(id); }
+    }
+    const snapshots = new Map<string, ArchiveSnapshot>();
+    const queue = rows.entries();
+    const worker = async (): Promise<void> => {
+      for (const [index, row] of queue) {
+        const file = files.get(row.sessionId)?.file;
+        if (!file || file.endsWith('.zst') || row.archived) { continue; }
+        try {
+          const info = await stat(file);
+          const stamp = fileStamp(info);
+          const prior = this.turns.get(row.sessionId);
+          const progress = prior?.file === file && prior.inode === info.ino && prior.progress.offset > 0
+            && info.size > prior.progress.offset ? prior.progress : undefined;
+          const snapshot = prior?.file === file && prior.stamp === stamp
+            ? prior : { file, stamp, inode: info.ino, progress: await readTurnStatus(file, info.size, progress) };
+          this.turns.set(row.sessionId, snapshot);
+          rows[index] = { ...row, turnStatus: snapshot.progress.pending.size ? 'waiting' : snapshot.progress.status };
+          snapshots.set(row.sessionId, { row: rows[index], turn: snapshot });
+        } catch (error) {
+          console.warn('Codex Dock: Failed to read turn status.', error);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, rows.length) }, worker));
+    this.cache = {
+      home, stamp: key, rows, until: Date.now() + 10000, snapshots, database: database?.file,
+      indexStamp: stamps[paths.length * 2], index: latest
+    };
     return rows;
   }
 
-  private async database(exe: string, paths: string[], titles: Map<string, IndexedSession>): Promise<CodexSession[] | undefined> {
+  private async database(exe: string, paths: string[], titles: Map<string, IndexedSession>, id?: string) {
     const query = [
       'SELECT hex(id), hex(title), hex(name), hex(cwd), hex(thread_source),',
       'CASE WHEN archived THEN 1 ELSE 0 END, COALESCE(recency_at_ms, 0)',
       'FROM threads',
-      "WHERE COALESCE(thread_source, 'user') = 'user' OR (thread_source = 'automation' AND archived = 1)",
+      "WHERE (COALESCE(thread_source, 'user') = 'user' OR (thread_source = 'automation' AND archived = 1))",
+      id ? `AND id = CAST(X'${Buffer.from(id).toString('hex')}' AS TEXT)` : '',
       'ORDER BY recency_at_ms DESC, id DESC;'
     ].join(' ');
     for (const file of paths) {
       try {
         const { stdout } = await run(exe, ['-readonly', '-separator', '\t', file, query],
           { timeout: 8000, maxBuffer: 32 * 1024 * 1024 });
-        return stdout.split(/\r?\n/).flatMap((line): CodexSession[] => {
+        const rows = stdout.split(/\r?\n/).flatMap((line): CodexSession[] => {
           const [id, title, name, cwd, source, archived, time] = line.split('\t');
           const sessionId = decodeSqliteHex(id);
           if (!sessionId) { return []; }
@@ -139,21 +232,34 @@ export class SessionReader {
             source: decodeSqliteHex(source) === 'automation' ? 'automation' : 'user'
           }];
         });
-      } catch { /* Missing schema or unreadable database: use the alternate path, then JSONL. */ }
+        return { file, rows };
+      } catch {
+        console.warn('Codex Dock: Unable to read the session database.');
+      }
     }
     return undefined;
   }
 
-  private async fallback(home: string, latest: Map<string, IndexedSession>): Promise<CodexSession[]> {
+  private async rollouts(home: string, latest: Map<string, IndexedSession>, db?: CodexSession[]) {
+    const ids = db ? new Set(db.map(row => row.sessionId)) : latest;
     const files = new Map<string, { file: string; archived: boolean }>();
-    for (const archived of [false, true]) {
+    for (const archived of db ? [false] : [false, true]) {
       const root = join(home, archived ? 'archived_sessions' : 'sessions');
-      const entries = await readdir(root, { recursive: true }).catch(() => [] as string[]);
+      const entries = await readdir(root, { recursive: true }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') {
+          console.warn('Codex Dock: Failed to scan session directory.', error.code);
+        }
+        return [];
+      });
       for (const entry of entries) {
         const id = entry.match(idPattern)?.[1];
-        if (id && (archived || latest.has(id))) { files.set(id, { file: join(root, entry), archived }); }
+        if (id && (archived || ids.has(id))) { files.set(id, { file: join(root, entry), archived }); }
       }
     }
+    return files;
+  }
+
+  private async fallback(files: Map<string, { file: string; archived: boolean }>, latest: Map<string, IndexedSession>): Promise<CodexSession[]> {
     const live = new Set([...files.values()].map(entry => entry.file));
     for (const file of this.metadata.keys()) {
       if (!live.has(file)) { this.metadata.delete(file); }
@@ -181,7 +287,7 @@ export class SessionReader {
       const meta = records.get(sessionId);
       if (meta?.internal || (meta?.source === 'automation' && !item?.title?.trim()) || (item && isGuardianReview(item.title))) { continue; }
       rows.push({ sessionId, title: item?.title || vscode.l10n.t('Archived session'),
-        updatedAt: item?.updatedAt, archived: files.get(sessionId)?.archived ?? false,
+        updatedAt: item?.updatedAt, source: meta?.source, archived: files.get(sessionId)?.archived ?? false,
         workspacePaths: meta?.workspacePaths });
     }
     return rows.sort((a,b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));

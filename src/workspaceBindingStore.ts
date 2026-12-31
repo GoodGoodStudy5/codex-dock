@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import * as vscode from 'vscode';
-import { CodexSession, SessionGroups, SessionWorkspaceBindings } from './types';
+import { CodexSession, SessionSort, SessionGroups, SessionWorkspaceBindings } from './types';
 
 const BINDINGS_KEY = 'sessionWorkspaceBindings';
 const GROUPS_KEY = 'sessionGroups';
@@ -95,12 +95,15 @@ export class WorkspaceBindingStore {
     return opened !== undefined && now - opened <= RECENT_WINDOW_MS;
   }
 
-  public sortSessions(rows: readonly CodexSession[]): CodexSession[] {
+  public sortSessions(rows: readonly CodexSession[], sort: SessionSort = 'updated'): CodexSession[] {
     return [...rows].sort((left, right) => {
       const pinned = Number(this.isPinned(right.sessionId)) - Number(this.isPinned(left.sessionId));
       if (pinned) { return pinned; }
-      const recent = (this.getLastOpened(right.sessionId) ?? 0) - (this.getLastOpened(left.sessionId) ?? 0);
-      if (recent) { return recent; }
+      if (sort === 'title') { return left.title.localeCompare(right.title); }
+      if (sort === 'opened') {
+        const recent = (this.getLastOpened(right.sessionId) ?? 0) - (this.getLastOpened(left.sessionId) ?? 0);
+        if (recent) { return recent; }
+      }
       return (right.updatedAt ?? 0) - (left.updatedAt ?? 0) || left.title.localeCompare(right.title);
     });
   }
