@@ -1,0 +1,16 @@
+.vscode/**
+.github/**
+local-bridge/**
+src/**
+node_modules/**
+.gitignore
+.git/**
+tsconfig.json
+**/*.map
+**/*.ts
+!README.md
+
+test/**
+out/draftSessionTracker.js
+out/treeDataProvider.js
+out/usageWebviewProvider.js

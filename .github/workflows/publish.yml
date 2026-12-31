@@ -1,0 +1,39 @@
+name: Publish VS Code extension
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish to Visual Studio Marketplace
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run regression tests
+        run: npm test
+
+      - name: Build and publish local usage bridge
+        working-directory: local-bridge
+        run: ../node_modules/.bin/vsce publish --oidc --skip-duplicate
+
+      - name: Build and publish Codex Ext
+        run: npx @vscode/vsce publish --oidc --skip-duplicate
